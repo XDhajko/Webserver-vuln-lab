@@ -1,27 +1,26 @@
-# Projekt: Miskonfigurácie Webových Serverov (Apache, Nginx, OpenLiteSpeed)
+# Web Server Misconfiguration Lab (Apache, Nginx, OpenLiteSpeed)
 
-Tento projekt demonštruje bežné a kritické zraniteľnosti v konfigurácii troch najpopulárnejších webových serverov. Poskytuje automatizované prostredie na prepínanie medzi zraniteľným stavom (`baseline`) a zabezpečeným stavom (`hardened`).
+A Vagrant + Ansible lab environment that demonstrates common and critical web server misconfigurations across three servers. The environment supports switching between a vulnerable (`baseline`) state and a secured (`hardened`) state using a single Ansible tag.
 
-## Obsah
-* [Ako spustiť projekt lokálne](#ako-spustiť-projekt-lokálne)
-* [Zoznam Scenárov (Baseline vs Hardened)](#zoznam-scenárov)
-* [Spustenie a ovládanie](#spustenie-a-ovládanie)
-* [Snapshoty a Obnova](#snapshoty-a-obnova)
+## Table of Contents
+* [Getting Started](#getting-started)
+* [Scenario Reference](#scenario-reference)
+* [Operations](#operations)
+* [Snapshots](#snapshots)
 
 ---
 
-## Ako spustiť projekt lokálne
+## Getting Started
 
-### Požiadavky
-Pred spustením sa uistite, že máte nainštalované:
-1. **VirtualBox** (Hypervízor pre VM)
-2. **Vagrant** (Nástroj na správu VM prostredí)
-3. **Ansible** (Automatizácia konfigurácie - ak bežíte na Windows, Vagrant to zvyčajne rieši v rámci VM alebo cez WSL, tento setup predpokladá, že `ansible-playbook` je dostupný, alebo ho spúšťa Vagrant provisioner).
+### Requirements
+1. **VirtualBox** — hypervisor for the VMs
+2. **Vagrant** — VM lifecycle management
+3. **Ansible** — configuration automation (`ansible-playbook` must be available on the host, or Vagrant will invoke it via its built-in provisioner)
 
-### Inštalácia
-1. Naklonujte alebo stiahnite tento repozitár.
-2. Otvorte terminál v koreňovom priečinku projektu.
-3. Spustite zraniteľné (Baseline) prostredie:
+### Setup
+1. Clone or download this repository.
+2. Open a terminal in the project root.
+3. Start the vulnerable baseline environment:
 
 ```bash
 # Windows (PowerShell)
@@ -36,95 +35,94 @@ VAGRANT_ANSIBLE_TAGS="baseline" vagrant up
 
 ---
 
-## Zoznam Scenárov
+## Scenario Reference
 
-Scenáre sú rozdelené podľa webového servera, pričom každý z nich implementuje spoločné zraniteľnosti (G1-G9) špecifickým spôsobom pre danú technológiu.
+Each server implements the shared vulnerability catalogue (G1–G9) in a platform-specific way.
 
 ### 1. Apache (vm-apache: 192.168.56.10)
-| ID | Scenár | Baseline (Zraniteľné) | Hardened (Zabezpečené) |
+| ID | Scenario | Baseline (Vulnerable) | Hardened (Secured) |
 |---|---|---|---|
-| **A1/G1** | **Banner Info** | `ServerTokens Full`, `ServerSignature On` (OS verzia v hlavičkách). | `ServerTokens Prod`, `ServerSignature Off`. |
-| **G4** | **HTTPS & HSTS** | HTTPS povolené (Self-signed), bez HSTS. | HTTPS povolené, **HSTS Zapnuté** (`Strict-Transport-Security`). |
-| **A3/G2** | **Directory Listing** | `Options Indexes` povolené (vidno zoznam súborov). | `Options -Indexes` zakázané. |
-| **G9-A** | **Sensitive Files** | Verejne dostupný `.git/config` priečinok a `.env`. | Odstránený alebo blokovaný prístup. |
-| **M1-A** | **Status Page** | Verejne dostupný `/server-status` (mod_status). | Povolené iba pre localhost (127.0.0.1). |
-| **G3** | **HTTP Methods** | Povolená metóda `TRACE` (riziko XST útokov). | `TraceEnable Off`. |
-| **A5/G8** | **.htaccess Override** | `AllowOverride All` (možná zmena configu užívateľom). | `AllowOverride None` (zvyšuje výkon a bezpečnosť). |
-| **G6** | **Logging** | Logy v `/var/www/html/access_debug.log` (verejne dostupné!). | Logy v `/var/log/apache2/`, nedostupné z webu. |
-| **A7** | **WAF** | ModSecurity nainštalovaný ale vypnutý (`DetectionOnly`). | `SecRuleEngine On` (aktívna ochrana). |
+| **A1/G1** | **Banner Info** | `ServerTokens Full`, `ServerSignature On` — OS version exposed in headers. | `ServerTokens Prod`, `ServerSignature Off`. |
+| **G4** | **HTTPS & HSTS** | HTTPS enabled (self-signed), no HSTS. | HTTPS enabled with **HSTS** (`Strict-Transport-Security`). |
+| **A3/G2** | **Directory Listing** | `Options Indexes` — directory contents visible. | `Options -Indexes` disabled. |
+| **G9-A** | **Sensitive Files** | `.git/config` and `.env` publicly accessible. | Access removed or blocked. |
+| **M1-A** | **Status Page** | `/server-status` publicly accessible (mod_status). | Restricted to localhost (127.0.0.1). |
+| **G3** | **HTTP Methods** | `TRACE` method enabled — XST attack risk. | `TraceEnable Off`. |
+| **A5/G8** | **.htaccess Override** | `AllowOverride All` — users can override server config. | `AllowOverride None`. |
+| **G6** | **Logging** | Logs written to `/var/www/html/access_debug.log` — publicly accessible. | Logs in `/var/log/apache2/`, not reachable from the web. |
+| **A7** | **WAF** | ModSecurity installed but passive (`DetectionOnly`). | `SecRuleEngine On` — active enforcement. |
 
 ### 2. Nginx (vm-nginx: 192.168.56.11)
-| ID | Scenár | Baseline (Zraniteľné) | Hardened (Zabezpečené) |
+| ID | Scenario | Baseline (Vulnerable) | Hardened (Secured) |
 |---|---|---|---|
-| **N1/G1** | **Server Tokens** | `server_tokens on` (prezrádza verziu Nginx). | `server_tokens off`. |
-| **G4** | **HTTPS & HSTS** | HTTPS povolené (Self-signed), bez HSTS. | HTTPS povolené, **HSTS Vypnuté** (Ukážka neúplného hardeningu). |
-| **N2/G2** | **Autoindex** | `autoindex on` (vypisuje obsah adresára). | `autoindex off`. |
-| **G9-B** | **Sensitive Files** | Verejne dostupná záloha databázy `backup_2025.sql`. | Súbor odstránený. |
-| **M1-B** | **Stub Status** | Verejne dostupný `/nginx_status` (metriky). | Povolené iba pre localhost. |
-| **N5/G3** | **Methods & Limits** | Žiadne limity, povolené všetky metódy. | Povolené iba GET/POST/HEAD, limity bufferov nastavené. |
-| **N4/G4** | **Security Headers** | `X-Frame-Options` pridané bez `always` (chybné pri 404/500). | `always` parameter, pridané HSTS, CSP. |
-| **G6** | **Sensitive Logging** | Log formát obsahuje Cookies (session hijacking riziko). | Štandardný `combined` formát bez citlivých dát. |
+| **N1/G1** | **Server Tokens** | `server_tokens on` — Nginx version disclosed. | `server_tokens off`. |
+| **G4** | **HTTPS & HSTS** | HTTPS enabled (self-signed), no HSTS. | HTTPS enabled, HSTS intentionally omitted — demonstrates incomplete hardening. |
+| **N2/G2** | **Autoindex** | `autoindex on` — directory listing enabled. | `autoindex off`. |
+| **G9-B** | **Sensitive Files** | `backup_2025.sql` publicly accessible. | File removed. |
+| **M1-B** | **Stub Status** | `/nginx_status` publicly accessible. | Restricted to localhost. |
+| **N5/G3** | **Methods & Limits** | No method restrictions, no buffer limits. | Only GET/POST/HEAD allowed, buffer limits set. |
+| **N4/G4** | **Security Headers** | `X-Frame-Options` set without `always` — not applied on error responses. | `always` added, HSTS and CSP included. |
+| **G6** | **Sensitive Logging** | Log format includes cookies — session hijacking risk. | Standard `combined` format, no sensitive fields. |
 
 ### 3. OpenLiteSpeed (vm-ols: 192.168.56.12)
-| ID | Scenár | Baseline (Zraniteľné) | Hardened (Zabezpečené) |
+| ID | Scenario | Baseline (Vulnerable) | Hardened (Secured) |
 |---|---|---|---|
-| **O1/G1** | **WebAdmin Exposure** | Admin panel na port 7080 prístupný z akejkoľvek IP `*`. | Admin panel viazaný len na `127.0.0.1` (localhost). |
-| **HTTPS**| **Transport Security** | **Iba HTTP** (Port 80). | **Iba HTTP** (Port 80) - Ukážka absencie šifrovania. |
-| **O2** | **Admin Password** | Slabé heslo '123456'. | Vygenerované silné heslo uložené v `/root/`. |
-| **G9-C** | **Sensitive Files** | Verejne dostupný `info.php` (PHP Info leak). | Súbor odstránený. |
-| **O4/G2** | **Example vHosts** | Povolené indexovanie, prítomné example stránky. | Vypnuté indexovanie, odstránené example stránky. |
+| **O1/G1** | **WebAdmin Exposure** | Admin panel on port 7080 accessible from any IP (`*`). | Bound to `127.0.0.1` only. |
+| **HTTPS** | **Transport Security** | HTTP only (port 80) — demonstrates absence of encryption. | HTTP only (port 80) — unchanged, intentional demo. |
+| **O2** | **Admin Password** | Weak password `123456`. | Strong generated password saved to `/root/`. |
+| **G9-C** | **Sensitive Files** | `info.php` publicly accessible — PHP info leak. | File removed. |
+| **O4/G2** | **Example vHosts** | Directory indexing enabled, example pages present. | Indexing disabled, example pages removed. |
 
 ---
 
-## Spustenie a ovládanie
+## Operations
 
-### 1. Štart prostredia (Baseline)
+### 1. Start (Baseline)
 ```bash
-# Naštartuje VM a aplikuje zraniteľné konfigurácie
+# Boots VMs and applies vulnerable configurations
 VAGRANT_ANSIBLE_TAGS="baseline" vagrant up
 ```
 
-### 2. Overenie stavu (Manuálne alebo Skenerom)
-Tu by ste spustili vaše skenery (Nmap, Nikto) voči IP adresám 192.168.56.10/11/12.
+### 2. Verify (Manual or Scanner)
+Run scanners (Nmap, Nikto, etc.) against `192.168.56.10`, `.11`, `.12`.
 
-### 3. Aplikácia Hardeningu (Fix)
+### 3. Apply Hardening
 ```bash
-# Preprovizuje VM s tagom 'hardened', čím opraví chyby
+# Re-provisions running VMs with the hardened configuration
 VAGRANT_ANSIBLE_TAGS="hardened" vagrant provision
 ```
-*Poznámka: `vagrant provision` spustí Ansible znova na už bežiacich strojoch.*
+*`vagrant provision` runs Ansible again on already-running machines.*
 
-### 4. Zastavenie prostredia
+### 4. Stop
 ```bash
 vagrant halt
 ```
 
-### 5. Úplné zmazanie
+### 5. Destroy
 ```bash
 vagrant destroy -f
 ```
 
 ---
 
-## Snapshoty a Obnova
+## Snapshots
 
-Pre rýchle prepínanie medzi stavmi bez nutnosti reinštalácie môžete využiť `vagrant snapshot`.
+Use `vagrant snapshot` to switch between states instantly without re-provisioning.
 
-### Uloženie Baseline stavu
-Po prvom `vagrant up` (baseline):
+### Save the baseline state
+After the initial `vagrant up` (baseline):
 ```bash
 vagrant snapshot save baseline-state
 ```
 
-### Aplikácia Hardened a uloženie
+### Apply hardening and save
 ```bash
 VAGRANT_ANSIBLE_TAGS="hardened" vagrant provision
 vagrant snapshot save hardened-state
 ```
 
-### Rýchly návrat
-Ak sa chcete vrátiť k zraniteľnej verzii pre opätovné testovanie exploitation nástrojov:
+### Restore baseline
 ```bash
 vagrant snapshot restore baseline-state
-# (VM sa reštartujú do presného stavu pred hardeningom)
+# VMs restart into the exact pre-hardening state
 ```
