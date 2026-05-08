@@ -15,22 +15,48 @@ A Vagrant + Ansible lab environment that demonstrates common and critical web se
 ### Requirements
 1. **VirtualBox** — hypervisor for the VMs
 2. **Vagrant** — VM lifecycle management
-3. **Ansible** — configuration automation (`ansible-playbook` must be available on the host, or Vagrant will invoke it via its built-in provisioner)
+3. **Ansible** — configuration automation
+   - **Linux / macOS**: must be available on the host (`ansible-playbook` on PATH)
+   - **Windows**: Ansible is not natively supported; use WSL (see below)
 
-### Setup
+### Virtual Machines
+
+| VM | IP Address | Server |
+|---|---|---|
+| vm-apache | 192.168.56.10 | Apache HTTP Server |
+| vm-nginx | 192.168.56.11 | Nginx |
+| vm-ols | 192.168.56.12 | OpenLiteSpeed |
+
+### Setup — Linux / macOS
+
 1. Clone or download this repository.
 2. Open a terminal in the project root.
 3. Start the vulnerable baseline environment:
 
 ```bash
-# Windows (PowerShell)
-$env:VAGRANT_ANSIBLE_TAGS="baseline"
-vagrant up
+VAGRANT_ANSIBLE_TAGS="baseline" vagrant up
 ```
 
+### Setup — Windows (WSL)
+
+Ansible is not natively available on Windows. The VMs must be created first without provisioning, then configured from inside WSL.
+
+1. Create the VMs without running the provisioner:
+
 ```bash
-# Linux / macOS
-VAGRANT_ANSIBLE_TAGS="baseline" vagrant up
+vagrant up --no-provision
+```
+
+2. Inside WSL, run the provided helper script from the project root. It copies the Vagrant SSH keys into the WSL environment and generates the correct inventory file:
+
+```bash
+bash prepare_wsl.sh
+```
+
+3. Apply the baseline configuration directly via Ansible:
+
+```bash
+ansible-playbook -i inventory_wsl.ini ansible/site.yml --tags "baseline"
 ```
 
 ---
@@ -78,20 +104,29 @@ Each server implements the shared vulnerability catalogue (G1–G9) in a platfor
 ## Operations
 
 ### 1. Start (Baseline)
+
+**Linux / macOS:**
 ```bash
-# Boots VMs and applies vulnerable configurations
 VAGRANT_ANSIBLE_TAGS="baseline" vagrant up
 ```
+
+**Windows (WSL):** see [Setup — Windows (WSL)](#setup--windows-wsl) above.
 
 ### 2. Verify (Manual or Scanner)
 Run scanners (Nmap, Nikto, etc.) against `192.168.56.10`, `.11`, `.12`.
 
 ### 3. Apply Hardening
+
+**Linux / macOS:**
 ```bash
-# Re-provisions running VMs with the hardened configuration
 VAGRANT_ANSIBLE_TAGS="hardened" vagrant provision
 ```
 *`vagrant provision` runs Ansible again on already-running machines.*
+
+**Windows (WSL):**
+```bash
+ansible-playbook -i inventory_wsl.ini ansible/site.yml --tags "hardened"
+```
 
 ### 4. Stop
 ```bash
