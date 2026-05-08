@@ -1,0 +1,9 @@
+# Vagrant runtime state (contains SSH keys and local machine IDs)
+.vagrant/
+
+# macOS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/

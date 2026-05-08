@@ -1,0 +1,440 @@
+---
+# OpenLiteSpeed role covering O1-O6 and shared scenarios for the lab.
+
+- name: Install OLS prerequisites
+  apt:
+    name: ['wget', 'curl', 'ca-certificates', 'openssl']
+    state: present
+    update_cache: yes
+  tags: ['baseline', 'hardened']
+
+- name: Add OpenLiteSpeed repository
+  shell: |
+    wget -O - http://rpms.litespeedtech.com/debian/enable_lst_debian_repo.sh | bash
+  args:
+    creates: /etc/apt/sources.list.d/lst_debian_repo.list
+  tags: ['baseline', 'hardened']
+
+- name: Install OpenLiteSpeed
+  apt:
+    name: openlitespeed
+    state: present
+    update_cache: yes
+  tags: ['baseline', 'hardened']
+
+- name: Ensure OLS service is running
+  service:
+    name: lsws
+    state: started
+    enabled: yes
+  tags: ['baseline', 'hardened']
+
+- name: Wait for initial OLS config files
+  wait_for:
+    path: /usr/local/lsws/admin/conf/admin_config.conf
+    timeout: 30
+  tags: ['baseline', 'hardened']
+
+# --- O1 & G1: WebAdmin exposure ---
+- name: (O1/G1 Baseline) Expose WebAdmin on 7080
+  replace:
+    path: /usr/local/lsws/admin/conf/admin_config.conf
+    regexp: 'address\s+.*?:7080'
+    replace: 'address *:7080'
+  tags: ['baseline']
+  notify: restart ols
+
+- name: (O1/G1 Hardened) Restrict WebAdmin to localhost
+  replace:
+    path: /usr/local/lsws/admin/conf/admin_config.conf
+    regexp: 'address\s+.*?:7080'
+    replace: 'address 127.0.0.1:7080'
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (O1/G1 Hardened) Block external access to 7080 when firewall tools exist
+  shell: |
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+      ufw deny 7080/tcp >/dev/null 2>&1 || true
+    fi
+    if command -v iptables >/dev/null 2>&1; then
+      iptables -C INPUT -p tcp --dport 7080 ! -s 127.0.0.1 -j REJECT >/dev/null 2>&1 \
+        || iptables -I INPUT -p tcp --dport 7080 ! -s 127.0.0.1 -j REJECT >/dev/null 2>&1 || true
+    fi
+  tags: ['hardened']
+  notify: restart ols
+
+# --- O5 & G2: Default sample pages ---
+- name: (O5/G2 Baseline) Ensure default Example index exists
+  file:
+    path: /usr/local/lsws/Example/html/index.html
+    state: touch
+  tags: ['baseline']
+
+- name: (O5/G2 Hardened) Remove default Example index
+  file:
+    path: /usr/local/lsws/Example/html/index.html
+    state: absent
+  tags: ['hardened']
+  notify: restart ols
+
+# --- Deploy shared sample web app ---
+- name: (Deploy) Copy site to OLS document root
+  copy:
+    src: /tmp/startbootstrap-clean-blog-gh-pages/
+    dest: /usr/local/lsws/Example/html/
+    remote_src: yes
+    owner: lsadm
+    group: lsadm
+  tags: ['baseline', 'hardened']
+
+# --- O4 & G2: Directory listing ---
+- name: (O4/G2 Baseline) Enable autoIndex in Example vhost
+  replace:
+    path: /usr/local/lsws/conf/vhosts/Example/vhconf.conf
+    regexp: 'autoIndex\s+0'
+    replace: 'autoIndex 1'
+  tags: ['baseline']
+  notify: restart ols
+  ignore_errors: yes
+
+- name: (O4/G2 Hardened) Disable autoIndex in Example vhost
+  replace:
+    path: /usr/local/lsws/conf/vhosts/Example/vhconf.conf
+    regexp: 'autoIndex\s+1'
+    replace: 'autoIndex 0'
+  tags: ['hardened']
+  notify: restart ols
+  ignore_errors: yes
+
+- name: (O4/G2 Baseline) Enable allowBrowse in Example vhost
+  shell: |
+    F=/usr/local/lsws/conf/vhosts/Example/vhconf.conf
+    [ -f "$F" ] || exit 0
+    if grep -q '^[[:space:]]*allowBrowse[[:space:]]' "$F"; then
+      sed -i -E 's/^[[:space:]]*allowBrowse[[:space:]]+.*/allowBrowse 1/' "$F"
+    else
+      echo 'allowBrowse 1' >> "$F"
+    fi
+  tags: ['baseline']
+  notify: restart ols
+
+- name: (O4/G2 Hardened) Disable allowBrowse in Example vhost
+  shell: |
+    F=/usr/local/lsws/conf/vhosts/Example/vhconf.conf
+    [ -f "$F" ] || exit 0
+    if grep -q '^[[:space:]]*allowBrowse[[:space:]]' "$F"; then
+      sed -i -E 's/^[[:space:]]*allowBrowse[[:space:]]+.*/allowBrowse 0/' "$F"
+    else
+      echo 'allowBrowse 0' >> "$F"
+    fi
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (O4/G2 Hardened) Remove stale OLS vhost backup configs that preserve old browsing flags
+  shell: |
+    find /usr/local/lsws/conf/vhosts -maxdepth 2 -type f \( -name 'vhconf.conf0*' -o -name 'vhost.conf0*' \) -delete
+  changed_when: false
+  tags: ['hardened']
+
+# --- Port configuration ---
+- name: Configure OLS Default listener on port 80
+  replace:
+    path: /usr/local/lsws/conf/httpd_config.conf
+    regexp: '(?ms)(listener\s+[Dd]efault\s*\{.*?address\s+)\S+:(?:8088|80)'
+    replace: '\1*:80'
+  tags: ['baseline', 'hardened']
+  notify: restart ols
+
+- name: Validate OLS Default listener is configured on port 80
+  shell: |
+    awk 'BEGIN{in_block=0} /^[[:space:]]*listener[[:space:]]+[Dd]efault[[:space:]]*\{/{in_block=1} in_block{print} in_block && /^[[:space:]]*}/{exit}' /usr/local/lsws/conf/httpd_config.conf \
+      | grep -qE 'address[[:space:]]+[^[:space:]]*:80([[:space:]]|$)'
+  changed_when: false
+  tags: ['baseline', 'hardened']
+
+# --- O2: Admin password ---
+- name: (O2 Baseline) Set weak admin password
+  shell: |
+    /usr/local/lsws/admin/misc/admpass.sh <<EOF
+    admin
+    123456
+    123456
+    EOF
+  tags: ['baseline']
+
+- name: (O2 Hardened) Set strong random admin password
+  shell: |
+    CUSTOM_PASS=$(openssl rand -base64 12)
+    /usr/local/lsws/admin/misc/admpass.sh <<EOF
+    admin
+    $CUSTOM_PASS
+    $CUSTOM_PASS
+    EOF
+    echo "OLS Admin Password: $CUSTOM_PASS" > /root/ols_admin_pass.txt
+    chmod 600 /root/ols_admin_pass.txt
+  tags: ['hardened']
+
+# --- Hardened OLS HTTPS and headers ---
+- name: (TLS Hardened) Generate self-signed OLS certificate if missing
+  shell: |
+    [ -f /usr/local/lsws/conf/key.pem ] && [ -f /usr/local/lsws/conf/cert.pem ] || \
+    openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+      -keyout /usr/local/lsws/conf/key.pem \
+      -out /usr/local/lsws/conf/cert.pem \
+      -subj '/CN=192.168.56.12' -sha256
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (TLS Hardened) Rebuild OLS HTTPS listener on port 443
+  shell: |
+    CONF=/usr/local/lsws/conf/httpd_config.conf
+    [ -f "$CONF" ] || exit 1
+    VH_NAME=$(grep -m1 '^virtualHost ' "$CONF" 2>/dev/null | awk '{print $2}')
+    [ -z "$VH_NAME" ] && VH_NAME=Example
+    HTTP_MAPS=$(awk '
+    BEGIN {in_listener=0; has_http=0; maps=""}
+    !in_listener && /^[[:space:]]*listener[[:space:]]+[^[:space:]]+[[:space:]]*\{[[:space:]]*$/ {
+      in_listener=1; has_http=0; maps=""; next
+    }
+    in_listener {
+      if ($0 ~ /^[[:space:]]*address[[:space:]]+[^[:space:]]*:80([[:space:]]|$)/) has_http=1;
+      if ($0 ~ /^[[:space:]]*map[[:space:]]+[^[:space:]]+[[:space:]]+/) maps = maps $0 ORS;
+      if ($0 ~ /^[[:space:]]*}[[:space:]]*$/) {
+        if (has_http && maps != "") { printf "%s", maps; exit }
+        in_listener=0; has_http=0; maps=""
+      }
+    }' "$CONF")
+    [ -z "$HTTP_MAPS" ] && HTTP_MAPS="  map                     ${VH_NAME} *"
+    TMP=$(mktemp)
+    awk '
+    BEGIN {in_managed=0; in_listener=0; drop=0; buf=""}
+    /^[[:space:]]*# ansible managed https begin[[:space:]]*$/ {in_managed=1; next}
+    /^[[:space:]]*# ansible managed https end[[:space:]]*$/ {in_managed=0; next}
+    in_managed {next}
+    !in_listener && /^[[:space:]]*listener[[:space:]]+[^[:space:]]+[[:space:]]*\{[[:space:]]*$/ {
+      in_listener=1
+      drop=($0 ~ /^[[:space:]]*listener[[:space:]]+(HTTPS|Secure)[[:space:]]*\{[[:space:]]*$/)
+      buf=$0 ORS
+      next
+    }
+    in_listener {
+      if ($0 ~ /^[[:space:]]*address[[:space:]]+[^[:space:]]*:443([[:space:]]|$)/) drop=1
+      buf = buf $0 ORS
+      if ($0 ~ /^[[:space:]]*}[[:space:]]*$/) {
+        if (!drop) printf "%s", buf
+        buf=""; in_listener=0; drop=0
+      }
+      next
+    }
+    {print}
+    END { if (in_listener && !drop) printf "%s", buf }' "$CONF" > "$TMP" && mv "$TMP" "$CONF"
+    cat >> "$CONF" <<EOF
+    # ansible managed https begin
+    listener HTTPS {
+      address                 *:443
+      secure                  1
+      keyFile                 /usr/local/lsws/conf/key.pem
+      certFile                /usr/local/lsws/conf/cert.pem
+    ${HTTP_MAPS}
+    }
+    # ansible managed https end
+    EOF
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (TLS Hardened) Configure OLS Example vhost SSL ciphers without CBC suites
+  shell: |
+    F=/usr/local/lsws/conf/vhosts/Example/vhconf.conf
+    [ -f "$F" ] || exit 0
+    TMP=$(mktemp)
+    awk '
+    BEGIN {in_managed=0; drop=0}
+    /^[[:space:]]*# ansible managed vhssl begin[[:space:]]*$/ {in_managed=1; next}
+    /^[[:space:]]*# ansible managed vhssl end[[:space:]]*$/ {in_managed=0; next}
+    in_managed {next}
+    !drop && /^[[:space:]]*vhssl[[:space:]]*\{[[:space:]]*$/ {drop=1; next}
+    drop {
+      if ($0 ~ /^[[:space:]]*}[[:space:]]*$/) drop=0
+      next
+    }
+    {print}
+    ' "$F" > "$TMP" && mv "$TMP" "$F"
+    printf '%s\n' \
+      '# ansible managed vhssl begin' \
+      'vhssl {' \
+      '  keyFile                 /usr/local/lsws/conf/key.pem' \
+      '  certFile                /usr/local/lsws/conf/cert.pem' \
+      '  certChain               0' \
+      '  ciphers                 ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384' \
+      '}' \
+      '# ansible managed vhssl end' >> "$F"
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (TLS Hardened) Disable OLS gzip and brotli compression
+  shell: |
+    sed -i -E \
+      -e 's/^([[:space:]]*enableGzipCompress)[[:space:]]+[0-9]+/\1           0/g' \
+      -e 's/^([[:space:]]*enableDynGzipCompress)[[:space:]]+[0-9]+/\1        0/g' \
+      -e 's/^([[:space:]]*enableBrCompress)[[:space:]]+[0-9]+/\1             0/g' \
+      -e 's/^([[:space:]]*brStaticCompressLevel)[[:space:]]+[0-9]+/\1        0/g' \
+      -e 's/^([[:space:]]*gzipAutoUpdateStatic)[[:space:]]+[0-9]+/\1         0/g' \
+      /usr/local/lsws/conf/httpd_config.conf 2>/dev/null || true
+    for F in /usr/local/lsws/conf/vhosts/*/vhconf.conf* /usr/local/lsws/conf/vhosts/*/vhost.conf*; do
+      [ -f "$F" ] || continue
+      sed -i -E \
+        -e 's/^([[:space:]]*enableGzip)[[:space:]]+[0-9]+/\1 0/g' \
+        -e 's/^([[:space:]]*enableDynGzip)[[:space:]]+[0-9]+/\1 0/g' \
+        -e 's/^([[:space:]]*enableBr)[[:space:]]+[0-9]+/\1 0/g' \
+        "$F" 2>/dev/null || true
+      grep -qi '^[[:space:]]*enableGzip[[:space:]]' "$F" 2>/dev/null || sed -i '/^docRoot /a enableGzip 0' "$F" 2>/dev/null
+      grep -qi '^[[:space:]]*enableBr[[:space:]]' "$F" 2>/dev/null || sed -i '/^docRoot /a enableBr 0' "$F" 2>/dev/null
+    done
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (G5 Hardened) Add OLS security headers in vhost config
+  shell: |
+    for F in /usr/local/lsws/conf/vhosts/*/vhconf.conf* /usr/local/lsws/conf/vhosts/*/vhost.conf*; do
+      [ -f "$F" ] || continue
+      sed -i '/extraHeaders[[:space:]]\+<<<END_ansible_headers/,/END_ansible_headers/d' "$F" 2>/dev/null
+      if grep -q 'context / {' "$F" 2>/dev/null; then
+        sed -i -E 's#^([[:space:]]*accessible)[[:space:]]+.*#\1              1#g' "$F" 2>/dev/null
+        grep -qi '^[[:space:]]*location[[:space:]]+\$DOC_ROOT/' "$F" 2>/dev/null || sed -i '/context \/ {/a\  location                $DOC_ROOT/' "$F" 2>/dev/null
+        grep -qi '^[[:space:]]*allowBrowse[[:space:]]+0\b' "$F" 2>/dev/null || sed -i '/context \/ {/a\  allowBrowse             0' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\END_ansible_headers' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\Permissions-Policy: geolocation=()' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\Referrer-Policy: strict-origin-when-cross-origin' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\Content-Security-Policy: default-src '\''self'\''; script-src '\''self'\'' '\''unsafe-inline'\''; style-src '\''self'\'' '\''unsafe-inline'\'' fonts.googleapis.com;' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\X-Content-Type-Options: nosniff' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\X-Frame-Options: SAMEORIGIN' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\Strict-Transport-Security: max-age=31536000; includeSubDomains' "$F" 2>/dev/null
+        sed -i '/context \/ {/a\  extraHeaders            <<<END_ansible_headers' "$F" 2>/dev/null
+      else
+        printf '%s\n' \
+          'context / {' \
+          '  location                $DOC_ROOT/' \
+          '  accessible              1' \
+          '  allowBrowse             0' \
+          '  extraHeaders            <<<END_ansible_headers' \
+          'Strict-Transport-Security: max-age=31536000; includeSubDomains' \
+          'X-Frame-Options: SAMEORIGIN' \
+          'X-Content-Type-Options: nosniff' \
+          "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' fonts.googleapis.com;" \
+          'Referrer-Policy: strict-origin-when-cross-origin' \
+          'Permissions-Policy: geolocation=()' \
+          'END_ansible_headers' \
+          '}' >> "$F"
+      fi
+    done
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (TLS Hardened) Restrict OLS private key permissions
+  file:
+    path: /usr/local/lsws/conf/key.pem
+    owner: root
+    group: root
+    mode: '0600'
+  tags: ['hardened']
+  notify: restart ols
+
+- name: (TLS Hardened) Ensure OLS certificate is world-readable but not writable
+  file:
+    path: /usr/local/lsws/conf/cert.pem
+    owner: root
+    group: root
+    mode: '0644'
+  tags: ['hardened']
+  notify: restart ols
+
+# --- G9: Sensitive files ---
+- name: (G9 Baseline) Publish sensitive .env file
+  copy:
+    src: /tmp/fake_env_file
+    dest: /usr/local/lsws/Example/html/.env
+    remote_src: yes
+  tags: ['baseline']
+  ignore_errors: yes
+
+- name: (G9 Hardened) Remove sensitive .env file
+  file:
+    path: /usr/local/lsws/Example/html/.env
+    state: absent
+  tags: ['hardened']
+
+- name: (G9-C Baseline) Create phpinfo.php
+  copy:
+    dest: /usr/local/lsws/Example/html/info.php
+    content: '<?php phpinfo(); ?>'
+    owner: lsadm
+    group: lsadm
+  tags: ['baseline']
+
+- name: (G9-C Hardened) Remove phpinfo.php
+  file:
+    path: /usr/local/lsws/Example/html/info.php
+    state: absent
+  tags: ['hardened']
+
+- name: Validate OpenLiteSpeed configuration
+  command: /usr/local/lsws/bin/openlitespeed -t
+  changed_when: false
+  tags: ['baseline', 'hardened']
+
+- name: Apply OLS restarts immediately after validated changes
+  meta: flush_handlers
+  tags: ['baseline', 'hardened']
+
+- name: Validate OLS binds some listener on port 80
+  shell: ss -ltn | grep -Eq '(^|[[:space:]])LISTEN[[:space:]].*:80([[:space:]]|$)'
+  changed_when: false
+  tags: ['baseline', 'hardened']
+
+- name: Wait for OLS HTTP listener from controller on the VM IP
+  wait_for:
+    host: '{{ inventory_hostname }}'
+    port: 80
+    timeout: 60
+  delegate_to: localhost
+  become: false
+  tags: ['baseline', 'hardened']
+
+- name: Probe OLS from controller on the VM IP
+  uri:
+    url: 'http://{{ inventory_hostname }}/'
+    status_code: [200, 301, 302, 403, 404]
+    return_content: no
+  delegate_to: localhost
+  become: false
+  tags: ['baseline', 'hardened']
+
+- name: (TLS Hardened) Validate OLS HTTPS listener from controller on the VM IP
+  wait_for:
+    host: '{{ inventory_hostname }}'
+    port: 443
+    timeout: 60
+  delegate_to: localhost
+  become: false
+  tags: ['hardened']
+
+- name: (TLS Hardened) Probe OLS HTTPS from controller on the VM IP
+  uri:
+    url: 'https://{{ inventory_hostname }}/'
+    validate_certs: no
+    status_code: [200, 301, 302, 403, 404]
+    return_content: no
+  delegate_to: localhost
+  become: false
+  tags: ['hardened']
+
+- name: (O1/G1 Hardened) Validate WebAdmin is localhost-only on the VM IP
+  wait_for:
+    host: '{{ inventory_hostname }}'
+    port: 7080
+    state: stopped
+    timeout: 5
+  delegate_to: localhost
+  become: false
+  tags: ['hardened']

@@ -1,0 +1,20 @@
+---
+- hosts: all
+  become: true
+  roles:
+    - common
+
+- hosts: apache
+  become: true
+  roles:
+    - apache
+
+- hosts: nginx
+  become: true
+  roles:
+    - nginx
+
+- hosts: ols
+  become: true
+  roles:
+    - openlitespeed

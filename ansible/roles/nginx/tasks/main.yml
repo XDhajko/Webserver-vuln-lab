@@ -1,0 +1,348 @@
+---
+# Nginx role covering N1-N6 and shared scenarios for the lab.
+
+- name: Install nginx and ssl-cert
+  apt:
+    name: ['nginx', 'ssl-cert']
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy managed nginx_status baseline block
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK M1 BASELINE'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy managed nginx_status hardened block
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK M1 HARDENED'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy N5 hardened block before reinserting it safely
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK N5 HARDENED'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy managed SSL block before reinserting it
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK SSL ENABLED'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy managed TLS hardening block before reinserting it
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK NGINX TLS HARDENING'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup stray legacy listen 443 line
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*listen 443 ssl default_server;\s*$'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup stray legacy IPv6 listen 443 line
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*listen \[::\]:443 ssl default_server;\s*$'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup stray legacy ssl_certificate line
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*ssl_certificate /etc/ssl/certs/ssl-cert-snakeoil\.pem;\s*$'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup stray legacy ssl_certificate_key line
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*ssl_certificate_key /etc/ssl/private/ssl-cert-snakeoil\.key;\s*$'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup stray legacy ssl_protocols line
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*ssl_protocols TLSv1\.2 TLSv1\.3;\s*$'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+# --- N1 & G1: Banner disclosure ---
+- name: (N1/G1 Baseline) Expose nginx version
+  lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*#?\s*server_tokens\s+'
+    insertafter: 'http \{'
+    line: '    server_tokens on;'
+  tags: ['baseline']
+  notify: restart nginx
+
+- name: (N1/G1 Hardened) Hide nginx version
+  lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*#?\s*server_tokens\s+'
+    insertafter: 'http \{'
+    line: '    server_tokens off;'
+  tags: ['hardened']
+  notify: restart nginx
+
+# --- Deploy sample web app ---
+- name: (Deploy) Copy site to /var/www/html
+  copy:
+    src: /tmp/startbootstrap-clean-blog-gh-pages/
+    dest: /var/www/html/
+    remote_src: yes
+    owner: www-data
+    group: www-data
+  tags: ['baseline', 'hardened']
+
+# --- N2 & G2: Directory listing ---
+- name: (N2/G2 Baseline) Enable autoindex
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*autoindex\s+'
+    insertafter: 'location / \{'
+    line: '        autoindex on;'
+  tags: ['baseline']
+  notify: restart nginx
+  ignore_errors: true
+
+- name: (N2/G2 Hardened) Disable autoindex
+  lineinfile:
+    path: /etc/nginx/sites-available/default
+    regexp: '^\s*autoindex\s+'
+    insertafter: 'location / \{'
+    line: '        autoindex off;'
+  tags: ['hardened']
+  notify: restart nginx
+  ignore_errors: true
+
+# --- N5 & G3: HTTP methods & buffers ---
+- name: (N5/G3 Baseline) Leave methods unrestricted
+  blockinfile:
+    path: /etc/nginx/nginx.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK N5 BASELINE'
+    insertafter: 'http \{'
+    block: |
+      # No limits, default configuration.
+      # Allows all methods if an upstream handler exists.
+  tags: ['baseline']
+  notify: restart nginx
+
+- name: (N5/G3 Hardened) Restrict methods and set limits safely at server scope
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK N5 HARDENED'
+    insertafter: 'server_name _;'
+    block: |
+      if ($request_method !~ ^(GET|POST|HEAD)$) { return 405; }
+      client_max_body_size 10M;
+      client_body_timeout 12;
+      client_header_timeout 12;
+  tags: ['hardened']
+  notify: restart nginx
+
+# --- SSL & HTTPS ---
+- name: (TLS Baseline) Ensure gzip is on for baseline contrast
+  lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*gzip\s+'
+    insertafter: 'http \{'
+    line: '    gzip on;'
+  tags: ['baseline']
+  notify: restart nginx
+
+- name: (TLS Hardened) Disable gzip to mitigate BREACH
+  lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*gzip\s+'
+    insertafter: 'http \{'
+    line: '    gzip off;'
+  tags: ['hardened']
+  notify: restart nginx
+
+- name: (SSL) Generate snakeoil cert if missing
+  shell: make-ssl-cert generate-default-snakeoil --force-overwrite
+  args:
+    creates: /etc/ssl/certs/ssl-cert-snakeoil.pem
+  tags: ['baseline', 'hardened']
+  notify: restart nginx
+
+- name: (SSL) Enable SSL on port 443
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK SSL ENABLED'
+    insertafter: 'server_name _;'
+    block: |
+      listen 443 ssl default_server;
+      listen [::]:443 ssl default_server;
+      ssl_certificate /etc/ssl/certs/ssl-cert-snakeoil.pem;
+      ssl_certificate_key /etc/ssl/private/ssl-cert-snakeoil.key;
+      ssl_protocols TLSv1.2 TLSv1.3;
+  tags: ['baseline', 'hardened']
+  notify: restart nginx
+
+- name: (TLS Hardened) Configure strong Nginx TLS options
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK NGINX TLS HARDENING'
+    insertafter: 'ssl_protocols TLSv1.2 TLSv1.3;'
+    block: |
+      ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;
+      ssl_prefer_server_ciphers on;
+      ssl_session_tickets off;
+  tags: ['hardened']
+  notify: restart nginx
+
+# --- N4 & G4: Security headers ---
+- name: (N4/G4 Hardened) Add hardened security headers
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK N4 HARDENED'
+    insertafter: 'server_name _;'
+    block: |
+      add_header X-Frame-Options "SAMEORIGIN" always;
+      add_header X-Content-Type-Options "nosniff" always;
+      add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+      add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+      add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' fonts.googleapis.com;" always;
+  tags: ['hardened']
+  notify: restart nginx
+
+# --- G9: Sensitive files ---
+- name: (G9 Baseline) Publish sensitive .env file
+  copy:
+    src: /tmp/fake_env_file
+    dest: /var/www/html/.env
+    remote_src: yes
+  tags: ['baseline']
+  ignore_errors: yes
+
+- name: (G9 Hardened) Deny access to hidden files
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK G9 HARDENED'
+    insertafter: 'server_name _;'
+    block: |
+      location ~ /\. {
+          deny all;
+          access_log off;
+          log_not_found off;
+      }
+  tags: ['hardened']
+  notify: restart nginx
+
+- name: (G9 Hardened) Remove sensitive hidden files and directories from webroot
+  file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - /var/www/html/.env
+    - /var/www/html/.git
+    - /var/www/html/.htaccess
+    - /var/www/html/.htpasswd
+  tags: ['hardened']
+
+# --- G9 (Variant B): backup exposure ---
+- name: (G9-B Baseline) Create database backup file
+  copy:
+    dest: /var/www/html/backup_2025.sql
+    content: |
+      -- MySQL dump 10.13  Distrib 8.0.28, for Linux (x86_64)
+      -- Host: localhost    Database: sensitive_db
+      INSERT INTO `users` VALUES (1,'admin','MD5:ab4f63f9ac65152575886860dde480a1');
+      INSERT INTO `users` VALUES (2,'user','MD5:e10adc3949ba59abbe56e057f20f883e');
+    owner: www-data
+    group: www-data
+  tags: ['baseline']
+
+- name: (G9-B Hardened) Remove database backup file
+  file:
+    path: /var/www/html/backup_2025.sql
+    state: absent
+  tags: ['hardened']
+
+# --- M1 (Variant B): status exposure ---
+- name: (M1-B Baseline) Enable /nginx_status publicly
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK M1 STATUS'
+    insertafter: 'server_name _;'
+    block: |
+      location /nginx_status {
+          stub_status;
+          allow all;
+      }
+  tags: ['baseline']
+  notify: restart nginx
+
+- name: (M1-B Hardened) Disable /nginx_status endpoint
+  blockinfile:
+    path: /etc/nginx/sites-available/default
+    marker: '# {mark} ANSIBLE MANAGED BLOCK M1 STATUS'
+    insertafter: 'server_name _;'
+    block: |
+      location = /nginx_status {
+          return 404;
+      }
+  tags: ['hardened']
+  notify: restart nginx
+
+# --- G6 & P4: Logging ---
+- name: (G6 Baseline) Log sensitive data including cookies
+  blockinfile:
+    path: /etc/nginx/nginx.conf
+    marker: '# {mark} ANSIBLE MANAGED LOG BASELINE'
+    insertafter: 'http \{'
+    block: |
+      log_format unsafe '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "Cookie: $http_cookie"';
+      access_log /var/log/nginx/access.log unsafe;
+  tags: ['baseline']
+  notify: restart nginx
+
+- name: (G6 Hardened) Log safely without cookies
+  blockinfile:
+    path: /etc/nginx/nginx.conf
+    marker: '# {mark} ANSIBLE MANAGED LOG HARDENED'
+    insertafter: 'http \{'
+    block: |
+      access_log /var/log/nginx/access.log combined;
+  tags: ['hardened']
+  notify: restart nginx
+
+- name: (Validate) Test nginx configuration
+  command: nginx -t
+  changed_when: false
+  tags: ['baseline', 'hardened']
+
+- name: (Apply) Restart nginx immediately after validated changes
+  meta: flush_handlers
+  tags: ['baseline', 'hardened']
+
+- name: (Validate) Wait for nginx HTTP listener
+  wait_for:
+    host: 127.0.0.1
+    port: 80
+    timeout: 30
+  tags: ['baseline', 'hardened']
+
+- name: (Validate) Probe nginx locally
+  uri:
+    url: http://127.0.0.1/
+    status_code: [200, 301, 302, 403, 404]
+    return_content: no
+  tags: ['baseline', 'hardened']

@@ -1,0 +1,360 @@
+---
+# Apache role covering A1-A7 and shared scenarios for the lab.
+
+- name: Install Apache and ModSecurity
+  apt:
+    name: ['apache2', 'libapache2-mod-security2']
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+  tags: ['baseline', 'hardened']
+
+- name: Enable required Apache modules
+  apache2_module:
+    name: '{{ item }}'
+    state: present
+  loop:
+    - headers
+    - rewrite
+    - ssl
+    - status
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup hardened Apache TLS block before reinserting it
+  blockinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK APACHE TLS HARDENED'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup hardened Apache security headers block before reinserting it
+  blockinfile:
+    path: /etc/apache2/conf-available/security.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK APACHE SECURITY HEADERS'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+- name: Cleanup legacy generic Apache security headers block from older runs
+  blockinfile:
+    path: /etc/apache2/conf-available/security.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK'
+    state: absent
+  tags: ['baseline', 'hardened']
+
+# --- A1 & G1: Banner disclosure ---
+- name: (A1/G1 Baseline) Expose version and signature
+  lineinfile:
+    path: /etc/apache2/conf-available/security.conf
+    regexp: '^{{ item.key }}'
+    line: '{{ item.key }} {{ item.val }}'
+  loop:
+    - { key: 'ServerTokens', val: 'Full' }
+    - { key: 'ServerSignature', val: 'On' }
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (A1/G1 Hardened) Minimize version and signature disclosure
+  lineinfile:
+    path: /etc/apache2/conf-available/security.conf
+    regexp: '^{{ item.key }}'
+    line: '{{ item.key }} {{ item.val }}'
+  loop:
+    - { key: 'ServerTokens', val: 'Prod' }
+    - { key: 'ServerSignature', val: 'Off' }
+  tags: ['hardened']
+  notify: restart apache
+
+# --- Deploy sample web app ---
+- name: (Deploy) Copy site to DocumentRoot
+  copy:
+    src: /tmp/startbootstrap-clean-blog-gh-pages/
+    dest: /var/www/html/
+    remote_src: yes
+    owner: www-data
+    group: www-data
+  tags: ['baseline', 'hardened']
+
+# --- A3 & G2: Directory listing ---
+- name: (A3/G2 Baseline) Enable directory indexes
+  replace:
+    path: /etc/apache2/apache2.conf
+    regexp: 'Options.*Indexes.*FollowSymLinks'
+    replace: 'Options Indexes FollowSymLinks'
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (A3/G2 Hardened) Disable directory indexes
+  replace:
+    path: /etc/apache2/apache2.conf
+    regexp: 'Options.*Indexes.*FollowSymLinks'
+    replace: 'Options FollowSymLinks'
+  tags: ['hardened']
+  notify: restart apache
+
+# --- G3: TRACE method ---
+- name: (G3 Baseline) Enable TRACE
+  lineinfile:
+    path: /etc/apache2/conf-available/security.conf
+    regexp: '^TraceEnable'
+    line: 'TraceEnable On'
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (G3 Hardened) Disable TRACE
+  lineinfile:
+    path: /etc/apache2/conf-available/security.conf
+    regexp: '^TraceEnable'
+    line: 'TraceEnable Off'
+  tags: ['hardened']
+  notify: restart apache
+
+# --- SSL & HTTPS ---
+- name: (SSL Baseline) Enable deflate for BREACH exposure in baseline
+  apache2_module:
+    name: deflate
+    state: present
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (SSL Hardened) Disable deflate to mitigate BREACH
+  apache2_module:
+    name: deflate
+    state: absent
+    force: true
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (SSL) Enable mod_ssl
+  apache2_module:
+    name: ssl
+    state: present
+  tags: ['baseline', 'hardened']
+  notify: restart apache
+
+- name: (SSL) Enable default-ssl site
+  command: a2ensite default-ssl
+  args:
+    creates: /etc/apache2/sites-enabled/default-ssl.conf
+  tags: ['baseline', 'hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Restrict Apache SSL protocols
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*SSLProtocol\s+'
+    line: 'SSLProtocol -all +TLSv1.2 +TLSv1.3'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Set strict Apache TLS 1.2 cipher suites
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*SSLCipherSuite\s+'
+    line: 'SSLCipherSuite ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Set strict Apache TLS 1.3 cipher suites
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*SSLOpenSSLConfCmd\s+CipherSuites\s+'
+    insertafter: '^\s*SSLCipherSuite\s+'
+    line: 'SSLOpenSSLConfCmd CipherSuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Enforce Apache server cipher preference
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*#?\s*SSLHonorCipherOrder\s+'
+    line: 'SSLHonorCipherOrder on'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Disable Apache TLS compression
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*SSLCompression\s+'
+    insertafter: '^\s*SSLHonorCipherOrder\s+'
+    line: 'SSLCompression off'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (TLS Hardened) Disable Apache TLS session tickets
+  lineinfile:
+    path: /etc/apache2/mods-available/ssl.conf
+    regexp: '^\s*SSLSessionTickets\s+'
+    insertafter: '^\s*SSLCompression\s+'
+    line: 'SSLSessionTickets off'
+  tags: ['hardened']
+  notify: restart apache
+
+# --- G4: Security headers ---
+- name: (G4 Hardened) Set hardened security headers
+  blockinfile:
+    path: /etc/apache2/conf-available/security.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK APACHE SECURITY HEADERS'
+    block: |
+      <IfModule mod_headers.c>
+        Header always set X-Frame-Options "SAMEORIGIN"
+        Header always set X-Content-Type-Options "nosniff"
+        Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        Header always set Referrer-Policy "strict-origin-when-cross-origin"
+        Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' fonts.googleapis.com;"
+      </IfModule>
+  tags: ['hardened']
+  notify: restart apache
+
+# --- G9: Sensitive files ---
+- name: (G9 Baseline) Publish sensitive .env file
+  copy:
+    src: /tmp/fake_env_file
+    dest: /var/www/html/.env
+    remote_src: yes
+  tags: ['baseline']
+  ignore_errors: yes
+
+- name: (G9 Hardened) Remove sensitive .env file
+  file:
+    path: /var/www/html/.env
+    state: absent
+  tags: ['hardened']
+
+# --- A7: ModSecurity ---
+- name: (A7 Hardened) Enable ModSecurity base config
+  file:
+    src: /etc/modsecurity/modsecurity.conf-recommended
+    dest: /etc/modsecurity/modsecurity.conf
+    state: link
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (A7 Hardened) Set ModSecurity to On
+  replace:
+    path: /etc/modsecurity/modsecurity.conf
+    regexp: 'SecRuleEngine DetectionOnly'
+    replace: 'SecRuleEngine On'
+  tags: ['hardened']
+  notify: restart apache
+
+# --- G9 (Variant A): .git exposure ---
+- name: (G9-A Baseline) Create .git directory
+  file:
+    path: /var/www/html/.git
+    state: directory
+    owner: www-data
+    group: www-data
+  tags: ['baseline']
+
+- name: (G9-A Baseline) Create .git config
+  copy:
+    dest: /var/www/html/.git/config
+    content: |
+      [core]
+      repositoryformatversion = 0
+      filemode = true
+      bare = false
+      logallrefupdates = true
+      [remote "origin"]
+      url = https://github.com/myuser/my-secret-repo.git
+      fetch = +refs/heads/*:refs/remotes/origin/*
+  tags: ['baseline']
+
+- name: (G9-A Hardened) Remove .git directory
+  file:
+    path: /var/www/html/.git
+    state: absent
+  tags: ['hardened']
+
+# --- M1 (Variant A): server-status ---
+- name: (M1-A Baseline) Enable /server-status publicly
+  blockinfile:
+    path: /etc/apache2/mods-available/status.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK APACHE STATUS'
+    block: |
+      <Location /server-status>
+          SetHandler server-status
+          Require all granted
+      </Location>
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (M1-A Hardened) Restrict /server-status to localhost
+  blockinfile:
+    path: /etc/apache2/mods-available/status.conf
+    marker: '# {mark} ANSIBLE MANAGED BLOCK APACHE STATUS'
+    block: |
+      <Location /server-status>
+          SetHandler server-status
+          Require local
+      </Location>
+  tags: ['hardened']
+  notify: restart apache
+
+# --- A5 & G8: .htaccess ---
+- name: (A5/G8 Baseline) Allow .htaccess overrides
+  replace:
+    path: /etc/apache2/apache2.conf
+    after: '<Directory /var/www/>'
+    before: '</Directory>'
+    regexp: 'AllowOverride None'
+    replace: 'AllowOverride All'
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (A5/G8 Hardened) Disable .htaccess overrides
+  replace:
+    path: /etc/apache2/apache2.conf
+    after: '<Directory /var/www/>'
+    before: '</Directory>'
+    regexp: 'AllowOverride All'
+    replace: 'AllowOverride None'
+  tags: ['hardened']
+  notify: restart apache
+
+# --- G6: Logging ---
+- name: (G6 Baseline) Keep ErrorLog standard path
+  replace:
+    path: /etc/apache2/sites-available/000-default.conf
+    regexp: 'ErrorLog .*'
+    replace: 'ErrorLog ${APACHE_LOG_DIR}/error.log'
+  tags: ['baseline']
+
+- name: (G6 Baseline) Write access log into webroot
+  replace:
+    path: /etc/apache2/sites-available/000-default.conf
+    regexp: 'CustomLog .*'
+    replace: 'CustomLog /var/www/html/access_debug.log combined'
+  tags: ['baseline']
+  notify: restart apache
+
+- name: (G6 Hardened) Write access log outside webroot
+  replace:
+    path: /etc/apache2/sites-available/000-default.conf
+    regexp: 'CustomLog .*'
+    replace: 'CustomLog ${APACHE_LOG_DIR}/access.log combined'
+  tags: ['hardened']
+  notify: restart apache
+
+- name: (Validate) Test Apache configuration
+  command: apache2ctl -t
+  changed_when: false
+  tags: ['baseline', 'hardened']
+
+- name: (Apply) Restart Apache immediately after validated changes
+  meta: flush_handlers
+  tags: ['baseline', 'hardened']
+
+- name: (Validate) Wait for Apache HTTP listener
+  wait_for:
+    host: 127.0.0.1
+    port: 80
+    timeout: 30
+  tags: ['baseline', 'hardened']
+
+- name: (Validate) Probe Apache locally
+  uri:
+    url: http://127.0.0.1/
+    status_code: [200, 301, 302, 403, 404]
+    return_content: no
+  tags: ['baseline', 'hardened']

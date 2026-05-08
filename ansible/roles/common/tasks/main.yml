@@ -1,0 +1,106 @@
+---
+# Common OS-level tasks shared by all servers.
+
+- name: (Fix) Kill active apt processes if stuck (lab environment only)
+  shell: killall -w apt apt-get || true
+  tags: ['always']
+  ignore_errors: yes
+
+- name: (Fix) Wait for any running unattended upgrade to finish
+  shell: while fuser /var/lib/dpkg/lock >/dev/null 2>&1; do sleep 5; done;
+  tags: ['always']
+
+- name: (Fix) Update apt cache centrally once
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  tags: ['always']
+
+- name: (Updates Hardened) Apply package upgrades and cleanup
+  apt:
+    update_cache: yes
+    upgrade: dist
+    autoremove: yes
+    autoclean: yes
+  tags: ['hardened']
+
+# --- Website Download (Common Application) ---
+- name: (Common) Install unzip
+  apt:
+    name: unzip
+    state: present
+  tags: ['baseline', 'hardened']
+
+- name: (Common) Download sample web app
+  unarchive:
+    src: https://github.com/StartBootstrap/startbootstrap-clean-blog/archive/gh-pages.zip
+    dest: /tmp
+    remote_src: yes
+    creates: /tmp/startbootstrap-clean-blog-gh-pages
+  tags: ['baseline', 'hardened']
+  register: webapp_downloaded
+
+- name: (Common) Fix permissions on downloaded app
+  file:
+    path: /tmp/startbootstrap-clean-blog-gh-pages
+    owner: www-data
+    group: www-data
+    mode: '0755'
+    recurse: yes
+  when: webapp_downloaded.changed
+  tags: ['baseline', 'hardened']
+
+# --- Sensitive file artifacts ---
+- name: (Common) Create fake sensitive .env file
+  copy:
+    dest: /tmp/fake_env_file
+    content: |
+      DB_PASSWORD=super_secret_password
+      API_KEY=12345-abcdef
+      DEBUG=true
+  tags: ['baseline']
+
+- name: (P2 Baseline) Make SSL private directory weakly accessible
+  file:
+    path: /etc/ssl/private
+    owner: www-data
+    group: www-data
+    mode: '0777'
+  tags: ['baseline']
+
+- name: (P2 Hardened) Restore strict SSL private directory ownership
+  file:
+    path: /etc/ssl/private
+    owner: root
+    group: root
+    mode: '0700'
+  tags: ['hardened']
+
+- name: (P3 Baseline) Make log directory world-writable
+  file:
+    path: /var/log
+    mode: '0777'
+    recurse: yes
+  tags: ['baseline']
+  ignore_errors: true
+
+- name: (P3 Hardened) Restrict log directory access
+  file:
+    path: /var/log
+    mode: '0755'
+  tags: ['hardened']
+
+- name: (P4 Baseline) Expose logs in webroot via symlink
+  file:
+    src: /var/log
+    dest: /var/www/html/logs
+    state: link
+  tags: ['baseline']
+  failed_when: false
+  ignore_errors: true
+
+- name: (P4 Hardened) Remove logs from webroot
+  file:
+    path: /var/www/html/logs
+    state: absent
+  tags: ['hardened']
